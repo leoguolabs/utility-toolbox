@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop offset="0" stop-color="#235675"/>
+      <stop offset="0.55" stop-color="#173951"/>
+      <stop offset="1" stop-color="#102638"/>
+    </linearGradient>
+    <linearGradient id="shield" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop offset="0" stop-color="#97F5DD"/>
+      <stop offset="1" stop-color="#4BCFBE"/>
+    </linearGradient>
+  </defs>
+  <rect x="96" y="108" width="832" height="832" rx="185" fill="#102638" opacity="0.23"/>
+  <rect x="96" y="96" width="832" height="832" rx="185" fill="url(#tile)"/>
+  <rect x="100" y="100" width="824" height="824" rx="181" fill="none" stroke="#C2F1FA" stroke-width="4" opacity="0.19"/>
+  <path d="M512 234C576 280 642 307 719 323V474C719 608 637 710 512 771C387 710 305 608 305 474V323C382 307 448 280 512 234Z"
+        fill="#0D263A" stroke="url(#shield)" stroke-width="38" stroke-linejoin="round"/>
+  <g fill="none" stroke="#F3FFFC" stroke-width="40" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M603 560A106 106 0 1 1 617 493"/>
+    <path d="M557 466L617 493L641 433"/>
+  </g>
+</svg>

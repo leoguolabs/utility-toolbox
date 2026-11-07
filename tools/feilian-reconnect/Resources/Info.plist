@@ -6,6 +6,8 @@
 	<string>飞连自动重连</string>
 	<key>CFBundleExecutable</key>
 	<string>FeilianReconnect</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon.icns</string>
 	<key>CFBundleIdentifier</key>
 	<string>local.guoliang.feilian-reconnect</string>
 	<key>CFBundleName</key>
