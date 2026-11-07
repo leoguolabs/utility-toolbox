@@ -6,7 +6,7 @@ tool_dir="$(cd "$script_dir/.." && pwd)"
 stage_dir="$(mktemp -d "${TMPDIR:-/tmp}/feilian-package.XXXXXX")"
 trap 'rm -rf "$stage_dir"' EXIT
 mkdir -p "$stage_dir/root/Applications" "$tool_dir/dist"
-/usr/bin/ditto "$tool_dir/build/飞连自动重连.app" "$stage_dir/root/Applications/飞连自动重连.app"
+/usr/bin/ditto "$tool_dir/build.noindex/飞连自动重连.app" "$stage_dir/root/Applications/飞连自动重连.app"
 /usr/bin/pkgbuild --analyze --root "$stage_dir/root" "$stage_dir/components.plist"
 /usr/libexec/PlistBuddy -c 'Set :0:BundleIsRelocatable false' "$stage_dir/components.plist"
 /usr/bin/pkgbuild --root "$stage_dir/root" --component-plist "$stage_dir/components.plist" --identifier local.guoliang.feilian-reconnect.pkg --version 1.2 --install-location / --ownership recommended "$tool_dir/dist/飞连自动重连-1.2-AppleSilicon.pkg"

@@ -16,7 +16,8 @@ macOS 菜单栏工具。检查飞连概览页的 VPN 开关，在连续两次明
 ./scripts/package.sh
 ```
 
-应用生成在 `build/飞连自动重连.app`，安装包生成在 `dist/飞连自动重连-1.2-AppleSilicon.pkg`。
+应用生成在 `build.noindex/飞连自动重连.app`，安装包生成在 `dist/飞连自动重连-1.2-AppleSilicon.pkg`。
+构建目录使用 `.noindex` 后缀，避免 Spotlight 把编译副本作为另一个应用列出。保留 Applications 中的正式版即可，备份建议使用 ZIP 或 PKG。
 安装包仅安装应用到 `/Applications`；辅助功能授权和自动重连开关由使用者设置。
 当前为本地构建、临时签名版本，没有 Apple Developer ID 签名和公证。此安装包面向自用；对外分发应使用自己的开发者证书签名并公证。
 
