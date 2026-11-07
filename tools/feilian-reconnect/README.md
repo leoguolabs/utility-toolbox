@@ -16,7 +16,7 @@ macOS 菜单栏工具。检查飞连概览页的 VPN 开关，在连续两次明
 ./scripts/package.sh
 ```
 
-应用生成在 `build.noindex/飞连自动重连.app`，安装包生成在 `dist/飞连自动重连-1.2-AppleSilicon.pkg`。
+应用生成在 `build.noindex/飞连自动重连.app`，安装包生成在 `dist/飞连自动重连-1.3-AppleSilicon.pkg`。
 构建目录使用 `.noindex` 后缀，避免 Spotlight 把编译副本作为另一个应用列出。保留 Applications 中的正式版即可，备份建议使用 ZIP 或 PKG。
 安装包仅安装应用到 `/Applications`；辅助功能授权和自动重连开关由使用者设置。
 当前为本地构建、临时签名版本，没有 Apple Developer ID 签名和公证。此安装包面向自用；对外分发应使用自己的开发者证书签名并公证。
@@ -51,10 +51,11 @@ macOS 菜单栏工具。检查飞连概览页的 VPN 开关，在连续两次明
 
 ## 日志与行为
 
-日志：`~/Library/Logs/FeilianReconnect/reconnect.log`，只记录状态与重试结果，最多约 256 KiB。
+日志保存在 `~/Library/Logs/FeilianReconnect/reconnect.log`，使用 UTC 时间，最多约 256 KiB。持续监测时每分钟记录一次已完成的检查。
 用户启动项：`~/Library/LaunchAgents/local.guoliang.feilian-reconnect.plist`。
 
-- 每 10 秒检查一次，连续两次确认断开，并在点击前复核。
+- 每 10 秒在后台检查一次，连续两次确认断开，并在点击前复核。
+- 界面读取超时则等下一轮。Mac 唤醒或用户会话恢复时，重新检查连接状态。
 - 优先解析开关状态值；状态值缺失时解析开关本身的 On/Off 文本。
 - 状态值与文字冲突、界面未匹配、开关不可操作时等待。
 - 同次断线最多 3 次尝试，每次至少相隔 60 秒；稳定恢复 30 秒后重置。
@@ -68,5 +69,6 @@ macOS 菜单栏工具。检查飞连概览页的 VPN 开关，在连续两次明
 
 ## 版本
 
+- 1.3：后台计时和 App Nap 防护，限制界面读取耗时，唤醒后检查并记录检查心跳。
 - 1.2：标准用户日志目录、后台登录启动、可安装 PKG、macOS 13 最低部署目标。
 - 1.1：兼容状态值缺失时的 On/Off 文字，增加状态窗口并记住用户模式。

@@ -31,31 +31,48 @@ struct RetryGate {
     }
 }
 
-func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
-    var value: CFTypeRef?
-    return AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success ? value : nil
-}
+// A deadline for the whole scan complements the per-message AX timeout.
+final class AXInspection {
+    let deadline: DispatchTime
+    private var incomplete = false
+    var isComplete: Bool { !incomplete && DispatchTime.now() < deadline }
 
-func stringAttribute(_ element: AXUIElement, _ key: String) -> String {
-    guard let value = attribute(element, key) else { return "" }
-    if let string = value as? String { return string }
-    if let url = value as? URL { return url.absoluteString }
-    return ""
-}
-
-func descendants(_ root: AXUIElement) -> [AXUIElement] {
-    var queue: [(AXUIElement, Int)] = [(root, 0)]
-    var index = 0
-    while index < queue.count && queue.count < 1500 {
-        let (node, depth) = queue[index]
-        index += 1
-        if depth >= 22 { continue }
-        for child in attribute(node, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
-            queue.append((child, depth + 1))
-            if queue.count >= 1500 { break }
-        }
+    init(timeout: DispatchTimeInterval = .seconds(4)) {
+        deadline = .now() + timeout
     }
-    return queue.map { $0.0 }
+
+    func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+        guard isComplete else { return nil }
+        var value: CFTypeRef?
+        let result = AXUIElementCopyAttributeValue(element, key as CFString, &value)
+        if result == .cannotComplete || result == .invalidUIElement { incomplete = true }
+        return result == .success ? value : nil
+    }
+
+    func stringAttribute(_ element: AXUIElement, _ key: String) -> String {
+        guard let value = attribute(element, key) else { return "" }
+        if let string = value as? String { return string }
+        if let url = value as? URL { return url.absoluteString }
+        return ""
+    }
+
+    func descendants(_ root: AXUIElement) -> [AXUIElement] {
+        var queue: [(AXUIElement, Int)] = [(root, 0)]
+        var index = 0
+        while index < queue.count && isComplete {
+            let (node, depth) = queue[index]
+            index += 1
+            if depth >= 22 { continue }
+            for child in attribute(node, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
+                if queue.count >= 1500 {
+                    incomplete = true
+                    break
+                }
+                queue.append((child, depth + 1))
+            }
+        }
+        return queue.map { $0.0 }
+    }
 }
 
 func parseValue(_ text: String) -> VPNState {
@@ -100,23 +117,19 @@ struct SwitchEvidence {
     }
 }
 
-func switchEvidence(_ element: AXUIElement) -> SwitchEvidence {
-    let raw = attribute(element, kAXValueAttribute)
+func switchEvidence(_ element: AXUIElement, using inspection: AXInspection) -> SwitchEvidence {
+    let raw = inspection.attribute(element, kAXValueAttribute)
     var value: String?
     if let text = raw as? String { value = text }
     else if let number = raw as? NSNumber { value = number.stringValue }
     else if raw != nil { value = "unsupported" }
-    var labels = [stringAttribute(element, kAXTitleAttribute), stringAttribute(element, kAXDescriptionAttribute)]
-    for node in descendants(element) where stringAttribute(node, kAXRoleAttribute) == "AXStaticText" {
-        labels.append(stringAttribute(node, kAXValueAttribute))
-        labels.append(stringAttribute(node, kAXTitleAttribute))
+    var labels = [inspection.stringAttribute(element, kAXTitleAttribute), inspection.stringAttribute(element, kAXDescriptionAttribute)]
+    for node in inspection.descendants(element) where inspection.stringAttribute(node, kAXRoleAttribute) == "AXStaticText" {
+        labels.append(inspection.stringAttribute(node, kAXValueAttribute))
+        labels.append(inspection.stringAttribute(node, kAXTitleAttribute))
     }
     return SwitchEvidence(value: value, labels: labels,
-                          enabled: (attribute(element, kAXEnabledAttribute) as? NSNumber)?.boolValue)
-}
-
-func switchState(_ element: AXUIElement) -> VPNState {
-    switchEvidence(element).state
+                          enabled: (inspection.attribute(element, kAXEnabledAttribute) as? NSNumber)?.boolValue)
 }
 
 struct Snapshot {
@@ -132,28 +145,32 @@ func inspectVPN() -> Snapshot {
         return Snapshot(message: "飞连未运行；请先打开并登录飞连")
     }
     let app = AXUIElementCreateApplication(process.processIdentifier)
-    AXUIElementSetMessagingTimeout(app, 1)
-    let nodes = descendants(app)
+    let inspection = AXInspection()
+    let unavailable = Snapshot(message: "飞连界面读取超时或已变化，等待下一轮检查")
+    let nodes = inspection.descendants(app)
     let dashboards = nodes.filter {
-        guard stringAttribute($0, kAXRoleAttribute) == "AXWebArea",
-              let url = URL(string: stringAttribute($0, kAXURLAttribute)) else { return false }
+        guard inspection.stringAttribute($0, kAXRoleAttribute) == "AXWebArea",
+              let url = URL(string: inspection.stringAttribute($0, kAXURLAttribute)) else { return false }
         return url.scheme == "app" && url.path == "/dashboard"
     }
+    guard inspection.isComplete else { return unavailable }
     guard dashboards.count == 1 else {
         return Snapshot(message: "请将飞连窗口留在 Overview／概览页，可放在后台")
     }
-    let pageNodes = descendants(dashboards[0])
+    let pageNodes = inspection.descendants(dashboards[0])
     // Only the single switch on the observed Overview page is eligible.
     let switches = pageNodes.filter {
-        let role = stringAttribute($0, kAXRoleAttribute)
-        let subrole = stringAttribute($0, kAXSubroleAttribute).lowercased()
+        let role = inspection.stringAttribute($0, kAXRoleAttribute)
+        let subrole = inspection.stringAttribute($0, kAXSubroleAttribute).lowercased()
         return role == "AXSwitch" || (role == "AXCheckBox" && subrole.contains("switch"))
     }
+    guard inspection.isComplete else { return unavailable }
     guard switches.count == 1 else {
         return Snapshot(message: "无法唯一识别 VPN 开关；等待，不操作")
     }
     let control = switches[0]
-    let evidence = switchEvidence(control)
+    let evidence = switchEvidence(control, using: inspection)
+    guard inspection.isComplete else { return unavailable }
     let state = evidence.state
     let message = state == .connected ? "VPN 已连接" : state == .disconnected ? "VPN 已断开" : "连接状态不明确；等待，不操作"
     return Snapshot(state: state, message: message, control: control, evidence: evidence.summary)
@@ -198,6 +215,8 @@ func selfTest() {
 }
 
 if CommandLine.arguments.contains("--self-test") { selfTest(); exit(0) }
+// The system-wide element applies this timeout to AX calls throughout this process.
+AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.75)
 if CommandLine.arguments.contains("--status") {
     let snapshot = inspectVPN()
     print("state=\(snapshot.state.rawValue); \(snapshot.message); no action performed")
@@ -214,12 +233,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // Remember an explicit selection; first installation still defaults to read-only.
     var dryRun = !UserDefaults.standard.bool(forKey: "autoReconnectEnabled")
     var busy = false
-    var timer: Timer?
+    var timer: DispatchSourceTimer?
+    var monitoringActivity: NSObjectProtocol?
+    var monitorRevision = 0
+    var lastCheck: Date?
+    var lastHeartbeat: Date?
+    var completedChecks = 0
     var window: NSWindow!
     var stateText: NSTextField!
     var modeButton: NSButton!
     var lastMessage = ""
     let queue = DispatchQueue(label: "local.feilian.reconnect", qos: .utility)
+    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     let logURL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Logs/FeilianReconnect/reconnect.log")
 
@@ -249,15 +274,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         item.menu = menu
         buildWindow()
-        log(dryRun ? "v1.2 已启动，只读模式：不点击、不改变 VPN 连接" : "v1.2 已启动，恢复用户选择的自动重连模式")
-        timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.tick() }
+        log(dryRun ? "v\(version) 已启动，只读模式" : "v\(version) 已启动，恢复用户选择的自动重连模式")
+        updateMonitoringActivity()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + .seconds(10), repeating: .seconds(10), leeway: .seconds(1))
+        timer.setEventHandler { [weak self] in
+            DispatchQueue.main.async { self?.tick() }
+        }
+        self.timer = timer
+        timer.activate()
+        let notifications = NSWorkspace.shared.notificationCenter
+        notifications.addObserver(self, selector: #selector(resumeMonitoring(_:)), name: NSWorkspace.didWakeNotification, object: nil)
+        notifications.addObserver(self, selector: #selector(resumeMonitoring(_:)), name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
         tick()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        timer?.cancel()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        paused = true
+        updateMonitoringActivity()
+    }
+
+    func updateMonitoringActivity() {
+        if paused {
+            if let activity = monitoringActivity { ProcessInfo.processInfo.endActivity(activity) }
+            monitoringActivity = nil
+        } else if monitoringActivity == nil {
+            monitoringActivity = ProcessInfo.processInfo.beginActivity(
+                options: .userInitiatedAllowingIdleSystemSleep,
+                reason: "Monitor FeiLian VPN status in the background"
+            )
+        }
+    }
+
+    @objc func resumeMonitoring(_ notification: Notification) {
+        DispatchQueue.main.async {
+            guard !self.paused else { return }
+            self.monitorRevision += 1
+            self.gate.offSamples = 0
+            self.gate.connectedSince = nil
+            let reason = notification.name == NSWorkspace.didWakeNotification ? "Mac 已唤醒" : "用户会话已恢复"
+            self.log("\(reason)，立即检查 VPN 状态")
+            self.tick()
+        }
     }
 
     func buildWindow() {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 230),
                           styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-        window.title = "飞连自动重连 1.2"
+        window.title = "飞连自动重连 \(version)"
         window.isReleasedWhenClosed = false
         window.center()
         let stack = NSStackView()
@@ -296,6 +362,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func log(_ message: String) {
         guard message != lastMessage else { return }
         lastMessage = message
+        writeLog(message)
+    }
+
+    func writeLog(_ message: String) {
         let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
         // Logs contain state messages only, never account details or page contents.
         try? FileManager.default.createDirectory(at: logURL.deletingLastPathComponent(),
@@ -328,7 +398,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func quit() { log("已退出；未断开 VPN"); NSApp.terminate(nil) }
     @objc func togglePause() {
         paused.toggle()
+        monitorRevision += 1
         gate = RetryGate()
+        lastCheck = nil
+        lastHeartbeat = nil
+        updateMonitoringActivity()
         pauseItem.title = paused ? "继续监测" : "暂停监测"
         log(paused ? "用户暂停监测" : "用户继续监测")
         refreshTitle()
@@ -336,6 +410,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     @objc func toggleDryRun() {
         dryRun.toggle()
+        monitorRevision += 1
         UserDefaults.standard.set(!dryRun, forKey: "autoReconnectEnabled")
         gate = RetryGate()
         dryRunItem.title = dryRun ? "开启自动重连" : "切换到只读检查"
@@ -349,37 +424,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func tick() {
         guard !paused, !busy else { return }
         busy = true
+        let revision = monitorRevision
         queue.async {
             let snapshot = inspectVPN()
             DispatchQueue.main.async {
-                self.busy = false
-                guard !self.paused else { return }
-                self.statusLine.title = snapshot.message
-                self.stateText.stringValue = snapshot.message
-                self.log((self.dryRun ? "[只读] " : "") + snapshot.message + (snapshot.evidence.isEmpty ? "" : " [\(snapshot.evidence)]"))
-                let now = ProcessInfo.processInfo.systemUptime
-                let eligible = self.gate.observe(snapshot.state, now: now)
-                guard !self.dryRun, eligible else { return }
-                // Reinspect immediately before any action. Never use a shortcut or timer toggle.
-                let latest = inspectVPN()
-                guard latest.state == .disconnected, let control = latest.control,
-                      switchState(control) == .disconnected else {
-                    self.log("操作前复核状态已变化，取消本次重连")
-                    return
-                }
-                var actions: CFArray?
-                guard AXUIElementCopyActionNames(control, &actions) == .success,
-                      (actions as? [String] ?? []).contains(kAXPressAction as String) else {
-                    self.log("开关不支持正常点击；等待，不使用快捷键")
-                    return
-                }
-                self.gate.attempted(now: now)
-                let result = AXUIElementPerformAction(control, kAXPressAction as CFString)
-                self.log("发起正常连接，第 \(self.gate.attempts)/3 次，系统返回 \(result.rawValue)；等待后续状态确认")
-                if self.gate.attempts >= 3 {
-                    self.log("已达本轮 3 次重试上限；后续只检查，恢复稳定连接或手动暂停/继续后重置")
-                }
+                self.handle(snapshot, revision: revision)
             }
+        }
+    }
+
+    func handle(_ snapshot: Snapshot, revision: Int) {
+        guard !paused, revision == monitorRevision else {
+            busy = false
+            tick()
+            return
+        }
+        let now = Date()
+        if let previous = lastCheck, now.timeIntervalSince(previous) >= 30 {
+            let gap = Int(now.timeIntervalSince(previous))
+            writeLog("距离上次检查 \(gap) 秒，现已恢复检查")
+            gate.offSamples = 0
+            gate.connectedSince = nil
+        }
+        lastCheck = now
+        completedChecks += 1
+        statusLine.title = snapshot.message
+        stateText.stringValue = snapshot.message
+        let mode = dryRun ? "[只读] " : ""
+        log(mode + snapshot.message + (snapshot.evidence.isEmpty ? "" : " [\(snapshot.evidence)]"))
+        if lastHeartbeat.map({ now.timeIntervalSince($0) >= 60 }) ?? true {
+            writeLog("后台检查心跳 #\(completedChecks)：\(mode)\(snapshot.message)")
+            lastHeartbeat = now
+        }
+
+        let eligible = gate.observe(snapshot.state, now: ProcessInfo.processInfo.systemUptime)
+        guard !dryRun, eligible else {
+            busy = false
+            return
+        }
+
+        queue.async {
+            let latest = inspectVPN()
+            var actions: CFArray?
+            let control = latest.state == .disconnected ? latest.control : nil
+            let canPress = control.map {
+                AXUIElementCopyActionNames($0, &actions) == .success &&
+                    (actions as? [String] ?? []).contains(kAXPressAction as String)
+            } ?? false
+            DispatchQueue.main.async {
+                self.reconnect(control, canPress: canPress, revision: revision)
+            }
+        }
+    }
+
+    func reconnect(_ control: AXUIElement?, canPress: Bool, revision: Int) {
+        busy = false
+        guard !paused, !dryRun, revision == monitorRevision else {
+            tick()
+            return
+        }
+        guard let control else {
+            log("操作前复核未确认断开，取消本次重连")
+            return
+        }
+        guard canPress else {
+            log("开关不支持正常点击，等待下一轮检查")
+            return
+        }
+        // Check the switch immediately before pressing it. A mode change invalidates the scan.
+        let inspection = AXInspection(timeout: .seconds(1))
+        guard switchEvidence(control, using: inspection).state == .disconnected, inspection.isComplete else {
+            log("操作前复核状态已变化，取消本次重连")
+            return
+        }
+        gate.attempted(now: ProcessInfo.processInfo.systemUptime)
+        let result = AXUIElementPerformAction(control, kAXPressAction as CFString)
+        log("发起正常连接，第 \(gate.attempts)/3 次，系统返回 \(result.rawValue)，等待后续状态确认")
+        if gate.attempts >= 3 {
+            log("已达本轮 3 次重试上限。恢复稳定连接或手动暂停并继续后重置")
         }
     }
 }
