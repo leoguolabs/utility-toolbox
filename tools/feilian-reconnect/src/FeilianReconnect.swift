@@ -1,9 +1,127 @@
 import Cocoa
 import ApplicationServices
+import Darwin
 
 // Uses FeiLian's normal user-facing switch. No credentials, private APIs,
 // endpoint settings, session policies, or keyboard shortcuts are accessed.
 enum VPNState: String { case connected, disconnected, unknown }
+
+// The service's tunnel events can change while Electron still exposes an old AX switch value.
+enum TunnelEvent: Equatable {
+    case attached(String)
+    case detached(String?)
+
+    static func parse(_ line: Substring) -> TunnelEvent? {
+        guard line.hasPrefix("CorpLink ") else { return nil }
+        if line.range(of: #" vpn\.go:[0-9]+: VPN Disconnected\s*$"#, options: .regularExpression) != nil {
+            return .detached(nil)
+        }
+        guard let range = line.range(of: #" tunc_darwin\.go:[0-9]+: (set|remove) client IP:\s+utun[0-9]+\b"#,
+                                     options: .regularExpression),
+              let interface = line[range].split(whereSeparator: \.isWhitespace).last else { return nil }
+        return line[range].contains("set client IP:") ? .attached(String(interface)) : .detached(String(interface))
+    }
+}
+
+final class ServiceTunnelReader {
+    private let url: URL
+    private var inode: ino_t?
+    private var offset: UInt64 = 0
+    private var partial = Data()
+    private var interface: String?
+    private var disconnected = false
+    private let maxRead = 2 * 1024 * 1024
+
+    init(url: URL = URL(fileURLWithPath: "/usr/local/corplink/logs/corplink.log")) {
+        self.url = url
+    }
+
+    // Called on the monitor queue. Retain only tunnel events, never raw log lines.
+    func read() -> VPNState {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return .unknown }
+        defer { try? file.close() }
+        var info = stat()
+        guard fstat(file.fileDescriptor, &info) == 0, info.st_size >= 0 else { return .unknown }
+        let end = UInt64(info.st_size)
+        var start = inode == info.st_ino && offset <= end ? offset : 0
+        var trailing = inode == info.st_ino && offset <= end ? partial : Data()
+        let skipPrefix = end - start > UInt64(maxRead)
+        if skipPrefix {
+            start = end - UInt64(maxRead)
+            trailing = Data()
+        }
+        do {
+            try file.seek(toOffset: start)
+            let data = start < end ? (try file.read(upToCount: Int(end - start)) ?? Data()) : Data()
+            inode = info.st_ino
+            offset = start + UInt64(data.count)
+            trailing.append(data)
+            if skipPrefix, let newline = trailing.firstIndex(of: 10) {
+                trailing.removeSubrange(...newline)
+            }
+            if let newline = trailing.lastIndex(of: 10) {
+                let text = String(decoding: trailing[...newline], as: UTF8.self)
+                for line in text.split(separator: "\n") where line.contains("vpn.go:") || line.contains("tunc_darwin.go:") {
+                    switch TunnelEvent.parse(line) {
+                    case .attached(let name):
+                        interface = name
+                        disconnected = false
+                    case .detached(let name) where name == nil || interface == nil || interface == name:
+                        disconnected = true
+                    default:
+                        break
+                    }
+                }
+                trailing.removeSubrange(...newline)
+            }
+            partial = trailing.count <= 4096 ? trailing : Data()
+        } catch {
+            return .unknown
+        }
+        if disconnected { return .disconnected }
+        guard let interface else { return .unknown }
+        return ipv4IsAssigned(to: interface).map { $0 ? .connected : .disconnected } ?? .unknown
+    }
+
+    private func ipv4IsAssigned(to name: String) -> Bool? {
+        var addresses: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&addresses) == 0, let first = addresses else { return nil }
+        defer { freeifaddrs(first) }
+        var next: UnsafeMutablePointer<ifaddrs>? = first
+        while let entry = next {
+            let address = entry.pointee
+            if String(cString: address.ifa_name) == name,
+               address.ifa_addr?.pointee.sa_family == sa_family_t(AF_INET),
+               address.ifa_flags & UInt32(IFF_UP) != 0 {
+                return true
+            }
+            next = address.ifa_next
+        }
+        return false
+    }
+}
+
+struct RefreshGate {
+    private var mismatchedSamples = 0
+    private var attempts = 0
+    private var lastAttempt: TimeInterval = -.infinity
+
+    mutating func shouldRefresh(ui: VPNState, tunnel: VPNState, now: TimeInterval) -> Bool {
+        if tunnel == .connected { self = RefreshGate() }
+        guard tunnel == .disconnected, ui != .disconnected else {
+            mismatchedSamples = 0
+            return false
+        }
+        mismatchedSamples += 1
+        return mismatchedSamples >= 2 && attempts < 3 && now - lastAttempt >= 60
+    }
+
+    mutating func attempted(now: TimeInterval) {
+        attempts += 1
+        lastAttempt = now
+        mismatchedSamples = 0
+    }
+}
 
 struct RetryGate {
     var offSamples = 0
@@ -177,6 +295,23 @@ func inspectVPN() -> Snapshot {
 }
 
 func selfTest() {
+    // Replay the observed service event with a stale background switch value.
+    let attached = "CorpLink 2025/02/01 00:00:00.000000 tunc_darwin.go:336: set client IP:  utun10"
+    let removed = "CorpLink 2025/02/01 04:00:00.000000 tunc_darwin.go:350: remove client IP:  utun10"
+    let disconnected = "CorpLink 2025/02/01 04:00:03.000000 vpn.go:579: VPN Disconnected"
+    precondition(TunnelEvent.parse(attached[...]) == .attached("utun10"))
+    precondition(TunnelEvent.parse(removed[...]) == .detached("utun10"))
+    precondition(TunnelEvent.parse(disconnected[...]) == .detached(nil))
+    precondition(TunnelEvent.parse("Unrelated VPN Disconnected") == nil)
+    var refresh = RefreshGate()
+    precondition(!refresh.shouldRefresh(ui: .connected, tunnel: .disconnected, now: 0))
+    precondition(refresh.shouldRefresh(ui: .connected, tunnel: .disconnected, now: 10))
+    refresh.attempted(now: 10)
+    precondition(!refresh.shouldRefresh(ui: .connected, tunnel: .disconnected, now: 20))
+    precondition(!refresh.shouldRefresh(ui: .connected, tunnel: .disconnected, now: 30))
+    precondition(!refresh.shouldRefresh(ui: .disconnected, tunnel: .disconnected, now: 70))
+    precondition(!refresh.shouldRefresh(ui: .connected, tunnel: .connected, now: 80))
+    precondition(!refresh.shouldRefresh(ui: .unknown, tunnel: .unknown, now: 90))
     // Regression: Electron sometimes omits AXValue while retaining On/Off text.
     precondition(resolveState(value: nil, labels: ["On On", "On", "On"], enabled: true) == .connected)
     precondition(resolveState(value: nil, labels: ["Off Off", "Off", "Off"], enabled: true) == .disconnected)
@@ -211,7 +346,7 @@ func selfTest() {
     precondition(gate.attempts == 0)
     precondition(!gate.observe(.disconnected, now: 3870))
     precondition(gate.observe(.disconnected, now: 3880))
-    print("PASS: missing AXValue label fallback; conflicting/disabled/transitional states rejected; connected/unknown never act; two off samples required; cooldown and retry limits. No UI action performed.")
+    print("PASS: tunnel disconnect replay, stale UI refresh gate, switch evidence, and reconnect retry limits. No UI action performed.")
 }
 
 if CommandLine.arguments.contains("--self-test") { selfTest(); exit(0) }
@@ -219,7 +354,8 @@ if CommandLine.arguments.contains("--self-test") { selfTest(); exit(0) }
 AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.75)
 if CommandLine.arguments.contains("--status") {
     let snapshot = inspectVPN()
-    print("state=\(snapshot.state.rawValue); \(snapshot.message); no action performed")
+    let tunnel = ServiceTunnelReader().read()
+    print("state=\(snapshot.state.rawValue); tunnel=\(tunnel.rawValue); \(snapshot.message); no action performed")
     exit(snapshot.state == .unknown ? 2 : 0)
 }
 
@@ -229,6 +365,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var pauseItem: NSMenuItem!
     var dryRunItem: NSMenuItem!
     var gate = RetryGate()
+    var refreshGate = RefreshGate()
     var paused = false
     // Remember an explicit selection; first installation still defaults to read-only.
     var dryRun = !UserDefaults.standard.bool(forKey: "autoReconnectEnabled")
@@ -244,6 +381,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var modeButton: NSButton!
     var lastMessage = ""
     let queue = DispatchQueue(label: "local.feilian.reconnect", qos: .utility)
+    let tunnelReader = ServiceTunnelReader()
     let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     let logURL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Logs/FeilianReconnect/reconnect.log")
@@ -400,6 +538,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         paused.toggle()
         monitorRevision += 1
         gate = RetryGate()
+        refreshGate = RefreshGate()
         lastCheck = nil
         lastHeartbeat = nil
         updateMonitoringActivity()
@@ -413,6 +552,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         monitorRevision += 1
         UserDefaults.standard.set(!dryRun, forKey: "autoReconnectEnabled")
         gate = RetryGate()
+        refreshGate = RefreshGate()
         dryRunItem.title = dryRun ? "开启自动重连" : "切换到只读检查"
         modeButton.title = dryRunItem.title
         log(dryRun ? "切换为只读：不会点击开关" : "已开启自动重连：仅明确断开时操作")
@@ -426,14 +566,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         busy = true
         let revision = monitorRevision
         queue.async {
+            let tunnel = self.tunnelReader.read()
             let snapshot = inspectVPN()
             DispatchQueue.main.async {
-                self.handle(snapshot, revision: revision)
+                self.handle(snapshot, tunnel: tunnel, revision: revision)
             }
         }
     }
 
-    func handle(_ snapshot: Snapshot, revision: Int) {
+    func handle(_ snapshot: Snapshot, tunnel: VPNState, revision: Int) {
         guard !paused, revision == monitorRevision else {
             busy = false
             tick()
@@ -448,16 +589,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         lastCheck = now
         completedChecks += 1
-        statusLine.title = snapshot.message
-        stateText.stringValue = snapshot.message
+        let stale = tunnel == .disconnected && snapshot.state != .disconnected
+        let connecting = tunnel == .connected && snapshot.state == .disconnected
+        let message: String
+        if stale {
+            message = "飞连隧道已断开，等待界面更新"
+        } else if connecting {
+            message = "飞连隧道仍存在，等待界面状态确认"
+        } else {
+            message = snapshot.message
+        }
+        statusLine.title = message
+        stateText.stringValue = message
         let mode = dryRun ? "[只读] " : ""
-        log(mode + snapshot.message + (snapshot.evidence.isEmpty ? "" : " [\(snapshot.evidence)]"))
+        log(mode + message + " [界面=\(snapshot.state.rawValue), 隧道=\(tunnel.rawValue)]")
         if lastHeartbeat.map({ now.timeIntervalSince($0) >= 60 }) ?? true {
-            writeLog("后台检查心跳 #\(completedChecks)：\(mode)\(snapshot.message)")
+            writeLog("后台检查心跳 #\(completedChecks)：\(mode)\(message) [界面=\(snapshot.state.rawValue), 隧道=\(tunnel.rawValue)]")
             lastHeartbeat = now
         }
 
-        let eligible = gate.observe(snapshot.state, now: ProcessInfo.processInfo.systemUptime)
+        let uptime = ProcessInfo.processInfo.systemUptime
+        let effectiveState = stale || connecting ? .unknown : snapshot.state
+        let eligible = gate.observe(effectiveState, now: uptime)
+        let needsRefresh = refreshGate.shouldRefresh(ui: snapshot.state, tunnel: tunnel, now: uptime)
+        if !dryRun, needsRefresh, refreshFeilian(now: uptime, revision: revision) { return }
         guard !dryRun, eligible else {
             busy = false
             return
@@ -465,8 +620,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         queue.async {
             let latest = inspectVPN()
+            let currentTunnel = self.tunnelReader.read()
             var actions: CFArray?
-            let control = latest.state == .disconnected ? latest.control : nil
+            let control = latest.state == .disconnected && currentTunnel != .connected ? latest.control : nil
             let canPress = control.map {
                 AXUIElementCopyActionNames($0, &actions) == .success &&
                     (actions as? [String] ?? []).contains(kAXPressAction as String)
@@ -475,6 +631,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.reconnect(control, canPress: canPress, revision: revision)
             }
         }
+    }
+
+    func refreshFeilian(now: TimeInterval, revision: Int) -> Bool {
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.volcengine.corplink").first,
+              let url = app.bundleURL else { return false }
+        refreshGate.attempted(now: now)
+        log("飞连隧道断开与界面状态不一致，刷新飞连窗口")
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        configuration.createsNewApplicationInstance = false
+        configuration.addsToRecentItems = false
+        configuration.promptsUserIfNeeded = false
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, error in
+            DispatchQueue.main.async {
+                if error != nil { self.log("飞连窗口刷新失败，等待下一轮检查") }
+            }
+        }
+        // Give the existing window a moment to publish fresh accessibility state.
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(2)) {
+            self.busy = false
+            if revision == self.monitorRevision { self.tick() }
+        }
+        return true
     }
 
     func reconnect(_ control: AXUIElement?, canPress: Bool, revision: Int) {
