@@ -1,10 +1,18 @@
 import Cocoa
 import ApplicationServices
 import Darwin
+import SystemConfiguration
 
 // Uses FeiLian's normal user-facing switch. No credentials, private APIs,
 // endpoint settings, session policies, or keyboard shortcuts are accessed.
 enum VPNState: String { case connected, disconnected, unknown }
+
+struct TunnelSample {
+    var state: VPNState = .unknown
+    var interface: String?
+    var generation: Int = 0
+    var dnsTimeouts: Int = 0
+}
 
 // The service's tunnel events can change while Electron still exposes an old AX switch value.
 enum TunnelEvent: Equatable {
@@ -30,18 +38,29 @@ final class ServiceTunnelReader {
     private var partial = Data()
     private var interface: String?
     private var disconnected = false
+    private var generation = 0
+    private var dnsTimeouts: [Date] = []
+    private let logTimestamp: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy/MM/dd HH:mm:ss"
+        return formatter
+    }()
     private let maxRead = 2 * 1024 * 1024
 
     init(url: URL = URL(fileURLWithPath: "/usr/local/corplink/logs/corplink.log")) {
         self.url = url
     }
 
-    // Called on the monitor queue. Retain only tunnel events, never raw log lines.
-    func read() -> VPNState {
-        guard let file = try? FileHandle(forReadingFrom: url) else { return .unknown }
+    // Retain the latest tunnel state and recent DNS timeout times.
+    func read() -> TunnelSample {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return TunnelSample() }
         defer { try? file.close() }
         var info = stat()
-        guard fstat(file.fileDescriptor, &info) == 0, info.st_size >= 0 else { return .unknown }
+        guard fstat(file.fileDescriptor, &info) == 0, info.st_size >= 0 else { return TunnelSample() }
+        let now = Date()
+        let cutoff = now.addingTimeInterval(-60)
+        dnsTimeouts.removeAll { $0 < cutoff }
         let end = UInt64(info.st_size)
         var start = inode == info.st_ino && offset <= end ? offset : 0
         var trailing = inode == info.st_ino && offset <= end ? partial : Data()
@@ -61,26 +80,40 @@ final class ServiceTunnelReader {
             }
             if let newline = trailing.lastIndex(of: 10) {
                 let text = String(decoding: trailing[...newline], as: UTF8.self)
-                for line in text.split(separator: "\n") where line.contains("vpn.go:") || line.contains("tunc_darwin.go:") {
-                    switch TunnelEvent.parse(line) {
-                    case .attached(let name):
-                        interface = name
-                        disconnected = false
-                    case .detached(let name) where name == nil || interface == nil || interface == name:
-                        disconnected = true
-                    default:
-                        break
+                for line in text.split(separator: "\n") {
+                    if line.contains("vpn.go:") || line.contains("tunc_darwin.go:") {
+                        switch TunnelEvent.parse(line) {
+                        case .attached(let name):
+                            interface = name
+                            disconnected = false
+                            generation += 1
+                            dnsTimeouts.removeAll()
+                        case .detached(let name) where name == nil || interface == nil || interface == name:
+                            disconnected = true
+                            generation += 1
+                            dnsTimeouts.removeAll()
+                        default:
+                            break
+                        }
+                    } else if !disconnected, line.hasPrefix("CorpLink "),
+                              line.contains("DNSProxy2 receiveFromRemote failed"), line.contains("i/o timeout"),
+                              let time = logTimestamp.date(from: String(line.dropFirst(9).prefix(19))),
+                              time >= cutoff, time <= now {
+                        dnsTimeouts.append(time)
+                        if dnsTimeouts.count > 30 { dnsTimeouts.removeFirst() }
                     }
                 }
                 trailing.removeSubrange(...newline)
             }
             partial = trailing.count <= 4096 ? trailing : Data()
         } catch {
-            return .unknown
+            return TunnelSample()
         }
-        if disconnected { return .disconnected }
-        guard let interface else { return .unknown }
-        return ipv4IsAssigned(to: interface).map { $0 ? .connected : .disconnected } ?? .unknown
+        if disconnected { return TunnelSample(state: .disconnected, generation: generation) }
+        guard let interface, let assigned = ipv4IsAssigned(to: interface) else { return TunnelSample() }
+        return TunnelSample(state: assigned ? .connected : .disconnected,
+                            interface: assigned ? interface : nil, generation: generation,
+                            dnsTimeouts: assigned ? dnsTimeouts.count : 0)
     }
 
     private func ipv4IsAssigned(to name: String) -> Bool? {
@@ -98,6 +131,116 @@ final class ServiceTunnelReader {
             next = address.ifa_next
         }
         return false
+    }
+}
+
+enum NetworkHealth: Equatable {
+    case responding
+    case dnsFailure
+    case inconclusive
+
+    var message: String {
+        switch self {
+        case .responding: return "连通性检查通过"
+        case .dnsFailure: return "公网 IP 可达，DNS 检查失败"
+        case .inconclusive: return "连通性检查未能确认故障"
+        }
+    }
+}
+
+enum DNSProbeResult: Equatable {
+    case response
+    case failure
+    case inconclusive
+}
+
+func classifyDNSProbe(status: Int32, output: String) -> DNSProbeResult {
+    if status == 0, output.contains("status: NOERROR,") || output.contains("status: NXDOMAIN,") { return .response }
+    if status == 0, output.contains("status: SERVFAIL,") { return .failure }
+    if status == 9, output.contains("no servers could be reached") { return .failure }
+    return .inconclusive
+}
+
+private func probeCommand(_ executable: String, _ arguments: [String]) -> (Int32, String)? {
+    let process = Process()
+    let output = Pipe()
+    process.executableURL = URL(fileURLWithPath: executable)
+    process.arguments = arguments
+    process.standardOutput = output
+    process.standardError = FileHandle.nullDevice
+    do { try process.run() } catch { return nil }
+    let data = output.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+}
+
+private func publicProbeUsesTunnel(_ interface: String) -> Bool {
+    guard let (code, route) = probeCommand("/sbin/route", ["-n", "get", "1.1.1.1"]), code == 0 else { return false }
+    return route.split(separator: "\n").contains { $0.split(whereSeparator: \.isWhitespace) == ["interface:", Substring(interface)] }
+}
+
+func checkNetworkHealth(interface: String) -> NetworkHealth {
+    let dnsKey = "State:/Network/Global/DNS" as CFString
+    guard let dns = SCDynamicStoreCopyValue(nil, dnsKey) as? [String: Any],
+          let resolvers = dns[kSCPropNetDNSServerAddresses as String] as? [String],
+          !resolvers.isEmpty, resolvers.allSatisfy({ $0 == "127.0.0.1" || $0 == "::1" }),
+          publicProbeUsesTunnel(interface) else { return .inconclusive }
+    guard let (ipStatus, http) = probeCommand("/usr/bin/curl", [
+        "-q", "-4", "--noproxy", "*", "--connect-timeout", "3", "--max-time", "5",
+        "--head", "--silent", "--output", "/dev/null", "--write-out", "%{http_code}",
+        "https://1.1.1.1/cdn-cgi/trace"
+    ]), ipStatus == 0, let httpCode = Int(http), (100...599).contains(httpCode) else { return .inconclusive }
+
+    var allFailed = true
+    for domain in ["example.com.", "example.org."] {
+        let label = "vpn-check-" + UUID().uuidString.prefix(12)
+        for resolver in Set(resolvers) {
+            guard let (code, output) = probeCommand("/usr/bin/dig", [
+                "+time=2", "+tries=1", "+noall", "+comments", "@" + resolver,
+                label + "." + domain, "A"
+            ]) else { return .inconclusive }
+            switch classifyDNSProbe(status: code, output: output) {
+            case .response: return .responding
+            case .failure: break
+            case .inconclusive: allFailed = false
+            }
+        }
+    }
+    return allFailed && publicProbeUsesTunnel(interface) ? .dnsFailure : .inconclusive
+}
+
+struct DNSRecoveryGate {
+    private(set) var generation: Int?
+    private(set) var result: NetworkHealth?
+    private var failures = 0
+    private var nextProbe: TimeInterval = .infinity
+    private var lastResult: TimeInterval = -.infinity
+
+    mutating func observe(generation: Int?, now: TimeInterval) {
+        guard generation != self.generation else { return }
+        self.generation = generation
+        result = nil
+        failures = 0
+        nextProbe = generation == nil ? .infinity : now + 20
+    }
+
+    func shouldProbe(timeouts: Int, incidentAttempted: Bool, now: TimeInterval) -> Bool {
+        generation != nil && now >= nextProbe && (result == nil || timeouts >= 5 || failures > 0 || incidentAttempted)
+    }
+
+    mutating func record(_ result: NetworkHealth, now: TimeInterval, incidentAttempted: Bool = false) {
+        self.result = result
+        lastResult = now
+        failures = result == .dnsFailure ? failures + 1 : 0
+        nextProbe = now + (result == .dnsFailure && !incidentAttempted ? 20 : 60)
+    }
+
+    func shouldRecover(incidentAttempted: Bool, secondsSinceLastRepair: TimeInterval, now: TimeInterval) -> Bool {
+        generation != nil && failures >= 2 && now - lastResult <= 30 && !incidentAttempted && secondsSinceLastRepair >= 1800
+    }
+
+    func recentResult(now: TimeInterval) -> NetworkHealth? {
+        now - lastResult <= 90 ? result : nil
     }
 }
 
@@ -295,6 +438,29 @@ func inspectVPN() -> Snapshot {
 }
 
 func selfTest() {
+    precondition(classifyDNSProbe(status: 0, output: "status: NXDOMAIN,") == .response)
+    precondition(classifyDNSProbe(status: 0, output: "status: SERVFAIL,") == .failure)
+    precondition(classifyDNSProbe(status: 9, output: "no servers could be reached") == .failure)
+    precondition(classifyDNSProbe(status: 0, output: "status: REFUSED,") == .inconclusive)
+    var dnsRecovery = DNSRecoveryGate()
+    dnsRecovery.observe(generation: 1, now: 0)
+    precondition(!dnsRecovery.shouldProbe(timeouts: 10, incidentAttempted: false, now: 19))
+    precondition(dnsRecovery.shouldProbe(timeouts: 0, incidentAttempted: false, now: 20))
+    dnsRecovery.record(.dnsFailure, now: 20)
+    precondition(!dnsRecovery.shouldRecover(incidentAttempted: false, secondsSinceLastRepair: .infinity, now: 20))
+    precondition(!dnsRecovery.shouldProbe(timeouts: 10, incidentAttempted: false, now: 39))
+    precondition(dnsRecovery.shouldProbe(timeouts: 0, incidentAttempted: false, now: 40))
+    dnsRecovery.record(.dnsFailure, now: 40)
+    precondition(dnsRecovery.shouldRecover(incidentAttempted: false, secondsSinceLastRepair: .infinity, now: 40))
+    precondition(!dnsRecovery.shouldRecover(incidentAttempted: true, secondsSinceLastRepair: .infinity, now: 40))
+    precondition(!dnsRecovery.shouldRecover(incidentAttempted: false, secondsSinceLastRepair: 1799, now: 40))
+    precondition(!dnsRecovery.shouldRecover(incidentAttempted: false, secondsSinceLastRepair: .infinity, now: 71))
+    dnsRecovery.observe(generation: 2, now: 42)
+    precondition(!dnsRecovery.shouldRecover(incidentAttempted: false, secondsSinceLastRepair: .infinity, now: 42))
+    dnsRecovery.record(.dnsFailure, now: 62)
+    dnsRecovery.record(.inconclusive, now: 82)
+    dnsRecovery.record(.dnsFailure, now: 142)
+    precondition(!dnsRecovery.shouldRecover(incidentAttempted: false, secondsSinceLastRepair: .infinity, now: 142))
     // Replay the observed service event with a stale background switch value.
     let attached = "CorpLink 2025/02/01 00:00:00.000000 tunc_darwin.go:336: set client IP:  utun10"
     let removed = "CorpLink 2025/02/01 04:00:00.000000 tunc_darwin.go:350: remove client IP:  utun10"
@@ -346,16 +512,22 @@ func selfTest() {
     precondition(gate.attempts == 0)
     precondition(!gate.observe(.disconnected, now: 3870))
     precondition(gate.observe(.disconnected, now: 3880))
-    print("PASS: tunnel disconnect replay, stale UI refresh gate, switch evidence, and reconnect retry limits. No UI action performed.")
+    print("PASS: DNS failure confirmation and recovery limits, tunnel disconnect replay, switch evidence, and reconnect retry limits. No UI action performed.")
 }
 
 if CommandLine.arguments.contains("--self-test") { selfTest(); exit(0) }
+if CommandLine.arguments.contains("--check-network") {
+    let tunnel = ServiceTunnelReader().read()
+    let health = tunnel.interface.map(checkNetworkHealth(interface:)) ?? .inconclusive
+    print("\(health.message) [隧道=\(tunnel.state.rawValue)]")
+    exit(health == .responding ? 0 : health == .dnsFailure ? 1 : 2)
+}
 // The system-wide element applies this timeout to AX calls throughout this process.
 AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.75)
 if CommandLine.arguments.contains("--status") {
     let snapshot = inspectVPN()
     let tunnel = ServiceTunnelReader().read()
-    print("state=\(snapshot.state.rawValue); tunnel=\(tunnel.rawValue); \(snapshot.message); no action performed")
+    print("state=\(snapshot.state.rawValue); tunnel=\(tunnel.state.rawValue); \(snapshot.message); no action performed")
     exit(snapshot.state == .unknown ? 2 : 0)
 }
 
@@ -366,6 +538,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var dryRunItem: NSMenuItem!
     var gate = RetryGate()
     var refreshGate = RefreshGate()
+    var dnsRecovery = DNSRecoveryGate()
+    var probeInFlight = false
     var paused = false
     // Remember an explicit selection; first installation still defaults to read-only.
     var dryRun = !UserDefaults.standard.bool(forKey: "autoReconnectEnabled")
@@ -381,6 +555,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var modeButton: NSButton!
     var lastMessage = ""
     let queue = DispatchQueue(label: "local.feilian.reconnect", qos: .utility)
+    let healthQueue = DispatchQueue(label: "local.feilian.reconnect.health", qos: .utility)
     let tunnelReader = ServiceTunnelReader()
     let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     let logURL = FileManager.default.homeDirectoryForCurrentUser
@@ -472,7 +647,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stateText = NSTextField(labelWithString: "正在检查飞连状态…")
         stateText.font = .systemFont(ofSize: 15, weight: .medium)
         stack.addArrangedSubview(stateText)
-        let explanation = NSTextField(wrappingLabelWithString: "仅在确认断开后连接。已连接时不点击开关。\n请把飞连留在 Overview／概览页。")
+        let explanation = NSTextField(wrappingLabelWithString: "自动恢复断开的连接。确认 DNS 故障后会重连一次。\n请把飞连留在 Overview／概览页。")
         stack.addArrangedSubview(explanation)
         modeButton = NSButton(title: dryRun ? "开启自动重连" : "切换到只读检查", target: self, action: #selector(toggleDryRun))
         modeButton.bezelStyle = .rounded
@@ -539,6 +714,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         monitorRevision += 1
         gate = RetryGate()
         refreshGate = RefreshGate()
+        dnsRecovery = DNSRecoveryGate()
         lastCheck = nil
         lastHeartbeat = nil
         updateMonitoringActivity()
@@ -553,9 +729,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(!dryRun, forKey: "autoReconnectEnabled")
         gate = RetryGate()
         refreshGate = RefreshGate()
+        dnsRecovery = DNSRecoveryGate()
         dryRunItem.title = dryRun ? "开启自动重连" : "切换到只读检查"
         modeButton.title = dryRunItem.title
-        log(dryRun ? "切换为只读：不会点击开关" : "已开启自动重连：仅明确断开时操作")
+        log(dryRun ? "切换为只读检查" : "已开启自动重连和 DNS 故障恢复")
         refreshTitle()
         tick()
     }
@@ -574,61 +751,109 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    func handle(_ snapshot: Snapshot, tunnel: VPNState, revision: Int) {
+    func handle(_ snapshot: Snapshot, tunnel: TunnelSample, revision: Int) {
         guard !paused, revision == monitorRevision else {
             busy = false
             tick()
             return
         }
         let now = Date()
+        let uptime = ProcessInfo.processInfo.systemUptime
         if let previous = lastCheck, now.timeIntervalSince(previous) >= 30 {
             let gap = Int(now.timeIntervalSince(previous))
             writeLog("距离上次检查 \(gap) 秒，现已恢复检查")
             gate.offSamples = 0
             gate.connectedSince = nil
+            dnsRecovery = DNSRecoveryGate()
         }
         lastCheck = now
         completedChecks += 1
-        let stale = tunnel == .disconnected && snapshot.state != .disconnected
-        let connecting = tunnel == .connected && snapshot.state == .disconnected
+        dnsRecovery.observe(generation: tunnel.state == .connected ? tunnel.generation : nil, now: uptime)
+        let stale = tunnel.state == .disconnected && snapshot.state != .disconnected
+        let connecting = tunnel.state == .connected && snapshot.state == .disconnected
         let message: String
         if stale {
             message = "飞连隧道已断开，等待界面更新"
         } else if connecting {
             message = "飞连隧道仍存在，等待界面状态确认"
+        } else if snapshot.state == .connected {
+            let health = dnsRecovery.recentResult(now: uptime)
+            message = "VPN 隧道已连接" + (health.map { " · " + $0.message } ?? "")
         } else {
             message = snapshot.message
         }
         statusLine.title = message
         stateText.stringValue = message
         let mode = dryRun ? "[只读] " : ""
-        log(mode + message + " [界面=\(snapshot.state.rawValue), 隧道=\(tunnel.rawValue)]")
+        log(mode + message + " [界面=\(snapshot.state.rawValue), 隧道=\(tunnel.state.rawValue)]")
         if lastHeartbeat.map({ now.timeIntervalSince($0) >= 60 }) ?? true {
-            writeLog("后台检查心跳 #\(completedChecks)：\(mode)\(message) [界面=\(snapshot.state.rawValue), 隧道=\(tunnel.rawValue)]")
+            writeLog("后台检查心跳 #\(completedChecks)：\(mode)\(message) [界面=\(snapshot.state.rawValue), 隧道=\(tunnel.state.rawValue)]")
             lastHeartbeat = now
         }
 
-        let uptime = ProcessInfo.processInfo.systemUptime
         let effectiveState = stale || connecting ? .unknown : snapshot.state
         let eligible = gate.observe(effectiveState, now: uptime)
-        let needsRefresh = refreshGate.shouldRefresh(ui: snapshot.state, tunnel: tunnel, now: uptime)
+        let needsRefresh = refreshGate.shouldRefresh(ui: snapshot.state, tunnel: tunnel.state, now: uptime)
         if !dryRun, needsRefresh, refreshFeilian(now: uptime, revision: revision) { return }
-        guard !dryRun, eligible else {
-            busy = false
+        if !dryRun, effectiveState == .connected, tunnel.state == .connected, dnsRecoveryAllowed(now: uptime) {
+            prepareSwitch(expected: .connected, generation: tunnel.generation, revision: revision)
             return
         }
+        if let interface = tunnel.interface,
+           dnsRecovery.shouldProbe(timeouts: tunnel.dnsTimeouts, incidentAttempted: incidentAttempted, now: uptime) {
+            startHealthProbe(interface: interface, generation: tunnel.generation, revision: revision)
+        }
+        if !dryRun, eligible {
+            prepareSwitch(expected: .disconnected, generation: nil, revision: revision)
+        } else {
+            busy = false
+        }
+    }
 
+    private var incidentAttempted: Bool {
+        UserDefaults.standard.bool(forKey: "dnsRecoveryAttempted")
+    }
+
+    private func dnsRecoveryAllowed(now: TimeInterval) -> Bool {
+        let last = UserDefaults.standard.double(forKey: "dnsRecoveryLastAttempt")
+        return dnsRecovery.shouldRecover(incidentAttempted: incidentAttempted,
+                                         secondsSinceLastRepair: Date().timeIntervalSince1970 - last, now: now)
+    }
+
+    private func startHealthProbe(interface: String, generation: Int, revision: Int) {
+        guard !probeInFlight else { return }
+        probeInFlight = true
+        healthQueue.async {
+            let result = checkNetworkHealth(interface: interface)
+            DispatchQueue.main.async {
+                self.probeInFlight = false
+                guard !self.paused, self.monitorRevision == revision, self.dnsRecovery.generation == generation else { return }
+                self.dnsRecovery.record(result, now: ProcessInfo.processInfo.systemUptime,
+                                        incidentAttempted: self.incidentAttempted)
+                if result == .responding {
+                    UserDefaults.standard.set(false, forKey: "dnsRecoveryAttempted")
+                }
+                self.writeLog("网络健康检查：\(result.message)")
+                self.tick()
+            }
+        }
+    }
+
+    private func prepareSwitch(expected: VPNState, generation: Int?, revision: Int) {
         queue.async {
             let latest = inspectVPN()
             let currentTunnel = self.tunnelReader.read()
             var actions: CFArray?
-            let control = latest.state == .disconnected && currentTunnel != .connected ? latest.control : nil
+            let tunnelMatches = expected == .connected
+                ? currentTunnel.state == .connected && currentTunnel.generation == generation
+                : currentTunnel.state != .connected
+            let control = latest.state == expected && tunnelMatches ? latest.control : nil
             let canPress = control.map {
                 AXUIElementCopyActionNames($0, &actions) == .success &&
                     (actions as? [String] ?? []).contains(kAXPressAction as String)
             } ?? false
             DispatchQueue.main.async {
-                self.reconnect(control, canPress: canPress, revision: revision)
+                self.operateSwitch(control, canPress: canPress, expected: expected, revision: revision)
             }
         }
     }
@@ -656,14 +881,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    func reconnect(_ control: AXUIElement?, canPress: Bool, revision: Int) {
+    private func operateSwitch(_ control: AXUIElement?, canPress: Bool, expected: VPNState, revision: Int) {
         busy = false
         guard !paused, !dryRun, revision == monitorRevision else {
             tick()
             return
         }
         guard let control else {
-            log("操作前复核未确认断开，取消本次重连")
+            log("操作前复核状态已变化，取消本次重连")
             return
         }
         guard canPress else {
@@ -672,11 +897,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // Check the switch immediately before pressing it. A mode change invalidates the scan.
         let inspection = AXInspection(timeout: .seconds(1))
-        guard switchEvidence(control, using: inspection).state == .disconnected, inspection.isComplete else {
+        guard switchEvidence(control, using: inspection).state == expected, inspection.isComplete else {
             log("操作前复核状态已变化，取消本次重连")
             return
         }
-        gate.attempted(now: ProcessInfo.processInfo.systemUptime)
+        let uptime = ProcessInfo.processInfo.systemUptime
+        if expected == .connected {
+            guard dnsRecoveryAllowed(now: uptime) else { return }
+            UserDefaults.standard.set(true, forKey: "dnsRecoveryAttempted")
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "dnsRecoveryLastAttempt")
+            gate = RetryGate()
+            let result = AXUIElementPerformAction(control, kAXPressAction as CFString)
+            log("连续两轮确认 DNS 故障，发起一次重连。断开操作返回 \(result.rawValue)，等待断开确认")
+            return
+        }
+        gate.attempted(now: uptime)
         let result = AXUIElementPerformAction(control, kAXPressAction as CFString)
         log("发起正常连接，第 \(gate.attempts)/3 次，系统返回 \(result.rawValue)，等待后续状态确认")
         if gate.attempts >= 3 {
