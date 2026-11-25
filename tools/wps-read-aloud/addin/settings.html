@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>朗读设置</title>
+  <link rel="stylesheet" href="./pane.css">
+  <script defer src="./client.js"></script>
+  <script defer src="./settings.js"></script>
+</head>
+<body>
+  <main>
+    <form id="speech-settings">
+      <fieldset disabled>
+        <legend class="visually-hidden">朗读设置</legend>
+        <div class="voice-setting">
+          <label for="provider">语音平台</label>
+          <select id="provider" aria-describedby="provider-hint"></select>
+          <p id="provider-hint">朗读时，选中的文字会发送到所选平台。</p>
+        </div>
+        <div class="voice-setting">
+          <label for="voice">音色</label>
+          <select id="voice"></select>
+        </div>
+        <div class="speed-setting">
+          <label id="tts-label" for="tts-speed">生成语速</label>
+          <output id="tts-value" for="tts-speed">1.00×</output>
+          <input id="tts-speed" type="range" min=".25" max="1.5" step=".05" value="1"
+                 aria-describedby="tts-hint">
+          <p id="tts-hint">平台、音色和生成语速在下次朗读时生效。</p>
+        </div>
+        <div class="speed-setting">
+          <label for="playback-speed">播放速度</label>
+          <output id="playback-value" for="playback-speed">1.00×</output>
+          <input id="playback-speed" type="range" min=".5" max="2" step=".05" value="1"
+                 aria-describedby="playback-hint">
+          <p id="playback-hint">调节 Mac 播放速度，保存后立即生效。</p>
+        </div>
+        <button id="save-settings" type="submit" disabled>保存设置</button>
+      </fieldset>
+      <p id="save-result" role="status">正在读取设置…</p>
+    </form>
+    <details class="credentials" id="volcengine-key" hidden>
+      <summary>火山引擎 API Key</summary>
+      <form id="key-form">
+        <fieldset>
+          <legend class="visually-hidden">火山引擎 API Key</legend>
+          <label for="api-key" class="visually-hidden">豆包语音 API Key</label>
+          <input id="api-key" type="password" placeholder="豆包语音 API Key"
+                 autocomplete="off" spellcheck="false" maxlength="1024" required>
+          <button type="submit">保存 API Key</button>
+        </fieldset>
+        <p class="credential-result" id="key-result" role="status"></p>
+        <p class="hint">从豆包语音控制台获取，保存在这台 Mac 的钥匙串。</p>
+      </form>
+    </details>
+    <details class="credentials" id="azure-credentials" hidden>
+      <summary>Azure Speech 资源配置</summary>
+      <form id="azure-form">
+        <fieldset>
+          <legend class="visually-hidden">Azure Speech 资源配置</legend>
+          <label for="azure-region">资源区域</label>
+          <input id="azure-region" type="text" placeholder="例如 southeastasia"
+                 autocapitalize="none" autocomplete="off" spellcheck="false" maxlength="63" required>
+          <label for="azure-key">资源密钥</label>
+          <input id="azure-key" type="password" placeholder="Azure Speech Key"
+                 autocomplete="off" spellcheck="false" maxlength="1024" required>
+          <button type="submit">保存 Azure 配置</button>
+        </fieldset>
+        <p class="credential-result" id="azure-result" role="status"></p>
+        <p class="hint">在 Azure Speech 资源的「密钥和终结点」中查看，保存在这台 Mac 的钥匙串。</p>
+      </form>
+    </details>
+  </main>
+</body>
+</html>

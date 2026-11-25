@@ -1,0 +1,30 @@
+<customUI xmlns="http://schemas.microsoft.com/office/2006/01/customui">
+  <ribbon>
+    <tabs>
+      <tab id="utilityReadAloudTab" label="朗读">
+        <group id="utilityReadAloudGroup" label="AI 语音">
+          <button id="utilityReadSelection" label="朗读选区" onAction="ReadWpsSelection"
+                  screentip="朗读当前选区"
+                  supertip="点击后将所选文字发送到朗读设置中选择的平台合成语音。"/>
+          <button id="utilityStopReading" label="停止" onAction="StopWpsReading"/>
+          <button id="utilityReadProgress" label="朗读进度" onAction="ShowWpsReadProgress"/>
+          <button id="utilityReadSettings" label="朗读设置" onAction="ShowWpsReadSettings"/>
+        </group>
+      </tab>
+    </tabs>
+  </ribbon>
+  <contextMenus>
+    <contextMenu idMso="ContextMenuText">
+      <button id="utilityReadContextText" label="朗读选区" onAction="ReadWpsSelection" visible="true"/>
+    </contextMenu>
+    <contextMenu idMso="ContextMenuList">
+      <button id="utilityReadContextList" label="朗读选区" onAction="ReadWpsSelection" visible="true"/>
+    </contextMenu>
+    <contextMenu idMso="ContextMenuSpell">
+      <button id="utilityReadContextSpell" label="朗读选区" onAction="ReadWpsSelection" visible="true"/>
+    </contextMenu>
+    <contextMenu idMso="ContextMenuHyperlink">
+      <button id="utilityReadContextHyperlink" label="朗读选区" onAction="ReadWpsSelection" visible="true"/>
+    </contextMenu>
+  </contextMenus>
+</customUI>
