@@ -1,6 +1,0 @@
-{
-  "name": "obsidian-agent-marks",
-  "private": true,
-  "scripts": { "test:e2e": "node obsidian.e2e.mjs" },
-  "devDependencies": { "playwright-core": "1.58.2" }
-}

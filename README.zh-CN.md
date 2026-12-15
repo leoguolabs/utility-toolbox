@@ -12,6 +12,8 @@
 | [Obsidian 文档朗读](tools/obsidian-read-aloud/) | 用 OpenAI 朗读 Markdown 笔记、选区和章节 | macOS / Obsidian |
 | [Agent Marks](tools/obsidian-agent-marks/) | 跨 Obsidian 笔记收集批注，并复制给 AI Agent | Obsidian 桌面版 |
 
+Agent Marks 在[独立仓库](https://github.com/leoguolabs/obsidian-agent-marks)维护，以子模块方式保留在本项目中。克隆后运行 `git submodule update --init --recursive` 获取对应版本。
+
 ## 目录约定
 
 新工具放在 `tools/<tool-name>/`。每个目录应包含 README、源代码，以及需要的构建脚本。生成的程序、安装包、运行日志和本机配置不提交到 Git。

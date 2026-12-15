@@ -1,0 +1,3 @@
+[submodule "tools/obsidian-agent-marks"]
+	path = tools/obsidian-agent-marks
+	url = https://github.com/leoguolabs/obsidian-agent-marks.git
