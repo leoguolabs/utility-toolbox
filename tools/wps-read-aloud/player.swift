@@ -3,6 +3,7 @@ import Foundation
 
 // A little-endian frame count precedes each PCM16 (24 kHz mono) buffer.
 // A zero frame count is followed by a Float32 playback-rate command.
+// UInt32.max is followed by a pause flag (1 = pause, 0 = resume).
 // One player node queues every buffer in order on the same audio timeline.
 final class SpeechPlayer {
     private let engine = AVAudioEngine()
@@ -17,6 +18,7 @@ final class SpeechPlayer {
     private var queuedFrames: Int64 = 0
     private var playedFrames: Int64 = 0
     private var frameBase: Int64 = 0
+    private var paused = false
 
     init(rate: Float) throws {
         timer = DispatchSource.makeTimerSource(queue: queue)
@@ -35,13 +37,30 @@ final class SpeechPlayer {
         queue.sync { timePitch.rate = rate }
     }
 
+    func setPaused(_ value: Bool) {
+        queue.sync {
+            if value != paused {
+                if value {
+                    if node.isPlaying {
+                        reportPosition()
+                        node.pause()
+                    }
+                } else if sent > played {
+                    node.play()
+                }
+                paused = value
+            }
+            send("paused \(paused ? 1 : 0)")
+        }
+    }
+
     private func send(_ line: String) {
         FileHandle.standardOutput.write(Data((line + "\n").utf8))
     }
 
     private func reportPosition() {
         guard engine.isRunning else { exit(1) }
-        guard let renderTime = node.lastRenderTime,
+        guard !paused, let renderTime = node.lastRenderTime,
               let playerTime = node.playerTime(forNodeTime: renderTime) else { return }
         let frame = min(queuedFrames, max(playedFrames, frameBase + playerTime.sampleTime))
         send("position \(frame)")
@@ -76,14 +95,14 @@ final class SpeechPlayer {
                     self.completed.signal()
                 }
             }
-            if !node.isPlaying {
+            if !paused && !node.isPlaying {
                 node.play()
             }
         }
     }
 
     func finish() {
-        while queue.sync(execute: { played < sent }) {
+        while queue.sync(execute: { !paused && played < sent }) {
             completed.wait()
         }
         queue.sync {
@@ -121,6 +140,12 @@ do {
         let header = try readBytes(4)
         if header.isEmpty { break }
         let frames = try readWord(header)
+        if frames == UInt32.max {
+            let flag = try readWord(readBytes(4))
+            guard flag <= 1 else { throw PlayerError.input }
+            player.setPaused(flag == 1)
+            continue
+        }
         if frames == 0 {
             let rate = Float(bitPattern: try readWord(readBytes(4)))
             guard (0.5...2).contains(rate) else { throw PlayerError.input }

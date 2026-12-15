@@ -1,13 +1,17 @@
-# Utility Toolbox · 杂活工具集
+# Utility Toolbox
 
-独立小工具的集合。每个工具都有自己的目录、源码、构建脚本和使用说明。
+English | [简体中文](README.zh-CN.md)
 
-| 工具 | 用途 | 平台 |
+A collection of independent utilities. Each tool has its own directory, source code, build scripts, and instructions.
+
+| Tool | Purpose | Platform |
 | --- | --- | --- |
-| [飞连自动重连](tools/feilian-reconnect/) | 检测飞连断线，通过正常界面发起重连 | macOS 13+ / Apple Silicon |
-| [WPS 选区朗读](tools/wps-read-aloud/) | 一键用 FrontierTechSN 的 OpenAI 语音朗读 WPS 文字选区 | macOS / WPS 文字 |
+| [Feilian Reconnect](tools/feilian-reconnect/) | Detect a disconnected Feilian VPN and reconnect through its normal interface | macOS 13+ / Apple Silicon |
+| [WPS Read Aloud](tools/wps-read-aloud/) | Read selected text in WPS Writer using FrontierTechSN's OpenAI speech setup | macOS / WPS Writer |
+| [VS Code Read Aloud](tools/vscode-read-aloud/) | Read selections or entire Markdown and other text documents using your own OpenAI API key | macOS / VS Code |
+| [Obsidian Read Aloud](tools/obsidian-read-aloud/) | Read Markdown notes, selections, and sections using OpenAI | macOS / Obsidian |
+| [Agent Marks](tools/obsidian-agent-marks/) | Collect comments across Obsidian notes and copy them for an AI agent | Obsidian desktop |
 
-## 目录约定
+## Repository layout
 
-新工具放在 `tools/<tool-name>/`。每个目录应包含 README、源代码，以及需要的构建脚本。
-生成的程序、安装包、运行日志和本机配置不提交到 Git。
+Place new tools in `tools/<tool-name>/`. Each directory should contain a README, source code, and any required build scripts. Generated applications, installation packages, logs, and local configuration are not committed to Git.

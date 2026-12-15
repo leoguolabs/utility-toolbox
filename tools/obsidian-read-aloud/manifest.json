@@ -1,0 +1,9 @@
+{
+  "id": "leo-read-aloud",
+  "name": "OpenAI Read Aloud",
+  "version": "1.0.0",
+  "minAppVersion": "1.13.0",
+  "description": "Read Markdown selections, sections, and notes aloud with OpenAI on macOS.",
+  "author": "LeoGuoLabs",
+  "isDesktopOnly": true
+}

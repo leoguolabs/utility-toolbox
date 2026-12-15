@@ -1,0 +1,205 @@
+{
+  "name": "vscode-read-aloud",
+  "displayName": "OpenAI 文档朗读",
+  "description": "用自己的 OpenAI API Key，在 Mac 上朗读 Markdown 和其他文本。",
+  "publisher": "leoguolabs",
+  "version": "1.4.1",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/leoguolabs/utility-toolbox.git",
+    "directory": "tools/vscode-read-aloud"
+  },
+  "engines": {
+    "vscode": "^1.92.0"
+  },
+  "extensionKind": [
+    "ui"
+  ],
+  "categories": [
+    "Other"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "leoReadAloud.read",
+        "title": "朗读选区或全文",
+        "category": "OpenAI 朗读",
+        "icon": "$(unmute)"
+      },
+      {
+        "command": "leoReadAloud.previewSection",
+        "title": "朗读预览章节",
+        "category": "OpenAI 朗读"
+      },
+      {
+        "command": "leoReadAloud.previewSelection",
+        "title": "🔊 阅读"
+      },
+      {
+        "command": "leoReadAloud.selection",
+        "title": "朗读选区",
+        "category": "OpenAI 朗读"
+      },
+      {
+        "command": "leoReadAloud.document",
+        "title": "朗读全文",
+        "category": "OpenAI 朗读"
+      },
+      {
+        "command": "leoReadAloud.pause",
+        "title": "暂停朗读",
+        "category": "OpenAI 朗读",
+        "icon": "$(debug-pause)",
+        "enablement": "leoReadAloud.active && !leoReadAloud.paused"
+      },
+      {
+        "command": "leoReadAloud.resume",
+        "title": "继续朗读",
+        "category": "OpenAI 朗读",
+        "icon": "$(play)",
+        "enablement": "leoReadAloud.active && leoReadAloud.paused"
+      },
+      {
+        "command": "leoReadAloud.stop",
+        "title": "停止朗读",
+        "category": "OpenAI 朗读",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "leoReadAloud.setKey",
+        "title": "设置 OpenAI API Key",
+        "category": "OpenAI 朗读"
+      },
+      {
+        "command": "leoReadAloud.settings",
+        "title": "朗读设置",
+        "category": "OpenAI 朗读"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "leoReadAloud.previewSection",
+          "when": "false"
+        },
+        {
+          "command": "leoReadAloud.previewSelection",
+          "when": "false"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "leoReadAloud.selection",
+          "when": "isMac && editorTextFocus && editorHasSelection",
+          "group": "1_modification@91"
+        },
+        {
+          "command": "leoReadAloud.document",
+          "when": "isMac && editorTextFocus && !editorHasSelection",
+          "group": "1_modification@91"
+        },
+        {
+          "command": "leoReadAloud.pause",
+          "when": "isMac && leoReadAloud.active && !leoReadAloud.paused",
+          "group": "1_modification@92"
+        },
+        {
+          "command": "leoReadAloud.resume",
+          "when": "isMac && leoReadAloud.active && leoReadAloud.paused",
+          "group": "1_modification@92"
+        },
+        {
+          "command": "leoReadAloud.stop",
+          "when": "isMac && leoReadAloud.active",
+          "group": "1_modification@93"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "leoReadAloud.read",
+          "when": "isMac && (resourceLangId == markdown || resourceLangId == plaintext)",
+          "group": "navigation@3"
+        },
+        {
+          "command": "leoReadAloud.pause",
+          "when": "isMac && leoReadAloud.active && !leoReadAloud.paused",
+          "group": "navigation@4"
+        },
+        {
+          "command": "leoReadAloud.resume",
+          "when": "isMac && leoReadAloud.active && leoReadAloud.paused",
+          "group": "navigation@4"
+        },
+        {
+          "command": "leoReadAloud.stop",
+          "when": "isMac && leoReadAloud.active",
+          "group": "navigation@5"
+        }
+      ],
+      "webview/context": [
+        {
+          "command": "leoReadAloud.previewSelection",
+          "when": "isMac && (webviewId == 'markdown.preview' || webviewId == 'vscode.markdown.preview.editor') && leoReadAloudHasSelection",
+          "group": "navigation@2"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "OpenAI 文档朗读",
+      "properties": {
+        "leoReadAloud.voice": {
+          "type": "string",
+          "scope": "application",
+          "default": "cedar",
+          "enum": [
+            "cedar",
+            "marin",
+            "alloy",
+            "ash",
+            "ballad",
+            "coral",
+            "echo",
+            "sage",
+            "shimmer",
+            "verse"
+          ],
+          "description": "OpenAI 合成音色，从下次朗读开始使用。"
+        },
+        "leoReadAloud.synthesisSpeed": {
+          "type": "number",
+          "scope": "application",
+          "default": 1,
+          "minimum": 0.25,
+          "maximum": 1.5,
+          "description": "生成语音的语速，从下次朗读开始使用。"
+        },
+        "leoReadAloud.playbackSpeed": {
+          "type": "number",
+          "scope": "application",
+          "default": 1,
+          "minimum": 0.5,
+          "maximum": 2,
+          "description": "Mac 播放器的倍速，调整后立即生效。"
+        }
+      }
+    },
+    "markdown.previewScripts": [
+      "./integrations/markdown/selection.js"
+    ]
+  },
+  "dependencies": {
+    "htmlparser2": "10.0.0",
+    "markdown-it": "15.0.3"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": {
+      "supported": true
+    }
+  },
+  "icon": "media/read-aloud.png"
+}

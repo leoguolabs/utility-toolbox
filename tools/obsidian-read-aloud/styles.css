@@ -1,0 +1,40 @@
+.leo-read-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.leo-read-status[hidden],
+.leo-read-status > button[hidden] {
+  display: none;
+}
+
+.leo-read-progress {
+  white-space: nowrap;
+}
+
+.leo-read-chapter {
+  display: none;
+}
+
+.markdown-reading-view .markdown-preview-view .leo-read-chapter {
+  display: inline-flex;
+  margin-inline-start: var(--size-4-2);
+  height: auto;
+  padding: var(--size-2-1) var(--size-4-2);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-normal);
+  vertical-align: middle;
+  opacity: 0;
+  user-select: none;
+}
+
+.markdown-reading-view .markdown-preview-view :is(h1, h2, h3):hover > .leo-read-chapter,
+.markdown-reading-view .markdown-preview-view .leo-read-chapter:focus-visible {
+  opacity: 1;
+}
+
+.markdown-embed .leo-read-chapter {
+  display: none !important;
+}

@@ -4,6 +4,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 from io import BytesIO
 from itertools import accumulate
 import json
+import os
 from pathlib import Path
 import re
 import struct
@@ -33,7 +34,7 @@ class SpeechError(Exception):
 
 
 class FrontierSpeech:
-    def __init__(self, frontier):
+    def __init__(self, frontier, *, use_keychain=True):
         path = frontier / ADAPTER
         spec = spec_from_file_location("frontier_realtime_speech", path)
         adapter = module_from_spec(spec)
@@ -45,7 +46,8 @@ class FrontierSpeech:
             sys.path.pop(0)
         self.fetch = adapter.fetch_realtime
         profile = json.loads((frontier / PROFILE).read_text(encoding="utf-8"))
-        self.credential = profile["keychain_service"]
+        self.credential = profile["keychain_service"] if use_keychain else None
+        self.use_keychain = use_keychain
         self.request = {
             "model": profile["model"],
             "voice": profile["voice"],
@@ -64,8 +66,11 @@ class FrontierSpeech:
             audio, _ = self.fetch(request, self.credential)
         except (ValueError, OSError) as error:
             detail = str(error)
-            if "credential" in detail or "(401)" in detail:
-                message = "无法使用 FrontierTechSN 的 OpenAI 凭据。请检查钥匙串。"
+            if "credential" in detail or "(401)" in detail or "invalid_api_key" in detail:
+                message = ("无法使用 FrontierTechSN 的 OpenAI 凭据。请检查钥匙串。"
+                           if self.use_keychain else "OpenAI 拒绝了此 API Key，请重新设置密钥。")
+            elif "(403)" in detail or "model_not_found" in detail:
+                message = "请检查此 OpenAI API Key 是否有权使用当前 Realtime 模型。"
             elif "(429)" in detail or "rate_limit" in detail or "quota" in detail:
                 message = "OpenAI 请求过多或额度不足，请稍后再试。"
             else:
@@ -126,6 +131,8 @@ class Playback:
         self.changed = threading.Condition()
         self.player_input = threading.Lock()
         self.playback_speed = playback_speed
+        self.pause_requested = False
+        self.player_paused = False
         self.phase = "preparing"
         self.error = ""
         self.player = None
@@ -153,10 +160,12 @@ class Playback:
             phase = self.phase
             if phase == "playing" and index < self.count and index == len(self.frame_offsets) - 1:
                 phase = "buffering"
+            if self.phase in ACTIVE and (self.player_paused or (self.player is None and self.pause_requested)):
+                phase = "paused"
             progress = int(100 * chars / self.char_offsets[-1])
             return {
                 "phase": phase,
-                "progress": min(99, progress) if phase in (*ACTIVE, "buffering") else progress,
+                "progress": min(99, progress) if self.phase in ACTIVE else progress,
                 "buffered": (int(100 * self.char_offsets[self.ready_until] / self.char_offsets[-1])
                              if self.phase in ACTIVE else progress),
                 "segment": min(index + 1, self.count),
@@ -184,11 +193,23 @@ class Playback:
                 return
             self.playback_speed = speed
             player = self.player if self.phase in ACTIVE else None
+        self.send_control(player, struct.pack("<If", 0, speed))
+
+    def set_paused(self, paused):
+        with self.changed:
+            if self.phase not in ACTIVE or self.pause_requested == paused:
+                return
+            self.pause_requested = paused
+            player = self.player
+            self.changed.notify_all()
+        self.send_control(player, struct.pack("<II", 0xffffffff, int(paused)))
+
+    def send_control(self, player, packet):
         if player is not None:
             try:
                 with self.player_input:
                     if not player.stdin.closed:
-                        player.stdin.write(struct.pack("<If", 0, speed))
+                        player.stdin.write(packet)
                         player.stdin.flush()
             except OSError:
                 # Playback may finish or be stopped before this packet arrives.
@@ -200,7 +221,8 @@ class Playback:
                 with self.changed:
                     self.changed.wait_for(lambda: self.phase not in ACTIVE
                                           or self.next_chunk >= self.count
-                                          or self.next_chunk < self.played_chunks + CACHE_WINDOW)
+                                          or (not self.pause_requested and
+                                              self.next_chunk < self.played_chunks + CACHE_WINDOW))
                     if self.phase not in ACTIVE or self.next_chunk == self.count:
                         return
                     index = self.next_chunk
@@ -241,6 +263,8 @@ class Playback:
                             continue
                         if event == b"position":
                             self.played_frames = max(self.played_frames, int(value))
+                        elif event == b"paused":
+                            self.player_paused = value == b"1"
                         elif event == b"played":
                             self.played_chunks = max(self.played_chunks, int(value))
                             self.changed.notify_all()
@@ -255,12 +279,14 @@ class Playback:
             with self.changed:
                 # Warm the first two short chunks in parallel to cover the first boundary.
                 self.changed.wait_for(lambda: self.phase not in ACTIVE
-                                      or self.ready_until >= min(2, self.count))
+                                      or (not self.pause_requested and
+                                          self.ready_until >= min(2, self.count)))
                 if self.phase not in ACTIVE:
                     return
                 player = subprocess.Popen(
                     [str(self.player_path), str(self.playback_speed)],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    env={k: v for k, v in os.environ.items() if k != "OPENAI_API_KEY"},
                 )
                 self.player = player
                 self.phase = "playing"
@@ -335,6 +361,11 @@ class Reader:
             self.playback_speed = speed
             if self.current is not None:
                 self.current.set_playback_speed(speed)
+
+    def set_paused(self, paused):
+        with self.lock:
+            if self.current is not None:
+                self.current.set_paused(paused)
 
     def stop(self):
         with self.lock:

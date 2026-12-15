@@ -1,0 +1,9 @@
+{
+  "id": "agent-marks",
+  "name": "Agent Marks",
+  "version": "1.1.1",
+  "minAppVersion": "1.6.0",
+  "description": "选中笔记原文并添加批注，将多处标记连同相对路径和行列位置复制给 AI Agent。",
+  "author": "LeoGuoLabs",
+  "isDesktopOnly": true
+}
