@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Reddit 中文阅读",
+  "version": "1.0.0",
+  "description": "使用 OpenAI Terra 在原文下方显示简体中文译文。",
+  "permissions": ["storage"],
+  "host_permissions": ["https://api.openai.com/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "settings.html" },
+  "options_page": "settings.html",
+  "content_scripts": [{
+    "matches": ["https://www.reddit.com/*", "https://old.reddit.com/*", "https://reddit.com/*"],
+    "js": ["reader.js"]
+  }]
+}

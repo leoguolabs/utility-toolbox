@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>Reddit 中文阅读</title>
+<style>
+  :root { color-scheme: light dark; font: 14px/1.65 system-ui; }
+  body { width: 310px; margin: auto; padding: 24px; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  p { opacity: .8; }
+  a { color: light-dark(#00685e,#6cdece); }
+  input[type=password],button { width: 100%; box-sizing: border-box; padding: 10px; border: 1px solid #8887; border-radius: 9px; font: inherit; margin-top: 8px; }
+  button { background: #00685e; color: white; cursor: pointer; }
+  button:disabled { opacity: .55; }
+  #remove { background: transparent; color: inherit; }
+  output { display: block; margin-top: 10px; }
+</style>
+<h1>Reddit 中文阅读</h1>
+<label><input type="checkbox" id="enabled"> 在原文下方显示简体中文</label>
+<p>可见的帖子和评论会发给 OpenAI Terra 翻译，按 API 用量计费。译文缓存在本次浏览器会话中。</p>
+<form>
+<label for="secret">OpenAI API Key</label> · <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener">创建密钥</a>
+<input id="secret" type="password" autocomplete="off" placeholder="仅保存在本机 Chrome 扩展中" required>
+<button id="save">测试并保存</button>
+</form>
+<output role="status"></output>
+<button id="remove" hidden>移除密钥并清空缓存</button>
+<script src="settings.js"></script>
+</html>
