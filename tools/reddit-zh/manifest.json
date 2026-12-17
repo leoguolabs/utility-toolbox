@@ -1,15 +1,33 @@
 {
   "manifest_version": 3,
   "name": "Reddit 中文阅读",
-  "version": "1.0.0",
-  "description": "使用 OpenAI Terra 在原文下方显示简体中文译文。",
+  "version": "0.2.2",
+  "description": "使用 OpenAI Terra 在原文下方显示简体中文译文，点击按钮将评论草稿译成英文。",
   "permissions": ["storage"],
   "host_permissions": ["https://api.openai.com/*"],
   "background": { "service_worker": "background.js" },
-  "action": { "default_popup": "settings.html" },
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "64": "icons/64.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_popup": "settings.html",
+    "default_icon": {
+      "16": "icons/16.png",
+      "20": "icons/20.png",
+      "24": "icons/24.png",
+      "32": "icons/32.png",
+      "40": "icons/40.png",
+      "48": "icons/48.png",
+      "64": "icons/64.png"
+    }
+  },
   "options_page": "settings.html",
   "content_scripts": [{
     "matches": ["https://www.reddit.com/*", "https://old.reddit.com/*", "https://reddit.com/*"],
-    "js": ["reader.js"]
+    "js": ["reader.js", "composer.js"]
   }]
 }
